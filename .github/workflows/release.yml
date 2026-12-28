@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Test
+        run: node --test test.mjs
       - name: Build bundle
         run: node build.mjs
       - name: Verify tag matches manifest version
