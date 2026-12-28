@@ -1,11 +1,12 @@
 {
   "name": "ccgui-plugin-model-quota",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "CC GUI 插件：输入框状态栏显示 GLM Coding Plan / OpenCode Go 额度胶囊",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node --test test.mjs"
   },
   "license": "MIT"
 }

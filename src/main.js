@@ -41,7 +41,7 @@ const WINDOW_NAMES = {
 
 const ERROR_SHORT = {
   nokey: "未配置",
-  auth: "Key 无效",
+  auth: "订阅已失效",
   rateLimited: "限流",
   network: "离线",
   api: "查询失败",
@@ -249,6 +249,18 @@ function providerKey(config, id) {
   return id === "glm" ? config.glmKey || "" : config.opencodeKey || "";
 }
 
+// 会话事件载荷 → 插件内的会话快照。宿主清空全部标签（未选择项目/会话）时四个字段全为 null，
+// 这里归一成 null，表示「无活动会话」；pending 新会话 sessionId 为 null 但可能带 provider/model。
+function sessionFromEvent(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const engine = typeof payload.engine === "string" && payload.engine ? payload.engine : null;
+  const sessionId = typeof payload.sessionId === "string" && payload.sessionId ? payload.sessionId : null;
+  const provider = typeof payload.provider === "string" && payload.provider ? payload.provider : null;
+  const model = typeof payload.model === "string" && payload.model ? payload.model : null;
+  if (!engine && !sessionId && !provider && !model) return null;
+  return { engine: engine, sessionId: sessionId, provider: provider, model: model };
+}
+
 // 当前会话用哪个数据源：provider 名称/ID 优先，其次模型名；null = 会话信息未知
 // providerNames: 宿主目录给的「渠道 id(UUID) → 显示名」映射（会话事件只带 UUID）
 function detectProvider(selection, providerNames) {
@@ -287,6 +299,8 @@ function resolveActiveProvider(config, session, providerNames) {
   if (!config) return "glm";
   if (config.source === "glm") return "glm";
   if (config.source === "opencode") return "opencode";
+  // 未选择项目/会话（宿主报告无活动会话）：自动模式不显示任何源
+  if (!session) return null;
   const detected = detectProvider(session, providerNames);
   const configured = configuredProviders(config);
   if (detected === "glm" || detected === "opencode") return detected;
@@ -296,6 +310,44 @@ function resolveActiveProvider(config, session, providerNames) {
   }
   // 会话信息未知：显示已配置的源（GLM 优先）
   return configured.length ? configured[0] : "glm";
+}
+
+// 单次查询结果 → 状态补丁。鉴权失败（订阅/Key 失效）时清掉该源的缓存额度，
+// 避免继续展示过期数据；其它错误保留 last-good 缓存供灰显降级。
+function reduceFetchResult(snap, id, result, now) {
+  const ts = typeof now === "number" ? now : Date.now();
+  if (result && result.ok) {
+    const quota = { ok: true, level: result.level, windows: result.windows, fetchedAt: ts };
+    const quotas = Object.assign({}, snap.quotas);
+    quotas[id] = quota;
+    const errors = Object.assign({}, snap.errors);
+    errors[id] = null;
+    const lastSuccessAt = Object.assign({}, snap.lastSuccessAt);
+    lastSuccessAt[id] = quota.fetchedAt;
+    return { ok: true, patch: { quotas: quotas, errors: errors, lastSuccessAt: lastSuccessAt }, invalidateCache: false };
+  }
+  const kind = (result && result.kind) || "api";
+  const error = { kind: kind, message: String((result && result.error) || "查询失败") };
+  const errors = Object.assign({}, snap.errors);
+  errors[id] = error;
+  const patch = { errors: errors };
+  let invalidateCache = false;
+  if (kind === "auth") {
+    const quotas = Object.assign({}, snap.quotas);
+    quotas[id] = null;
+    const lastSuccessAt = Object.assign({}, snap.lastSuccessAt);
+    lastSuccessAt[id] = 0;
+    patch.quotas = quotas;
+    patch.lastSuccessAt = lastSuccessAt;
+    invalidateCache = true;
+  }
+  return { ok: false, kind: kind, patch: patch, invalidateCache: invalidateCache };
+}
+
+function errorSummary(id, error) {
+  const meta = PROVIDERS[id] || { label: String(id) };
+  if (error && error.kind === "auth") return meta.label + " 订阅已失效：" + error.message;
+  return meta.label + " 查询失败：" + (error && error.message ? error.message : "未知错误");
 }
 
 // ---- 展示格式化 ----
@@ -473,31 +525,36 @@ export default function activate(ctx) {
       result = { ok: false, kind: "network", error: errorText(err) };
     }
     const snap = store.get();
-    if (result.ok) {
-      const quota = { ok: true, level: result.level, windows: result.windows, fetchedAt: Date.now() };
+    const outcome = reduceFetchResult(snap, id, result, Date.now());
+    if (outcome.ok) {
       state.nextAllowedAt = 0;
-      const quotas = Object.assign({}, snap.quotas);
-      quotas[id] = quota;
-      const errors = Object.assign({}, snap.errors);
-      errors[id] = null;
-      const lastSuccessAt = Object.assign({}, snap.lastSuccessAt);
-      lastSuccessAt[id] = quota.fetchedAt;
-      store.set({ quotas: quotas, errors: errors, lastSuccessAt: lastSuccessAt });
+      store.set(outcome.patch);
       try {
+        const after = store.get();
         await ctx.storage.set(STORAGE_CACHE, {
           version: 2,
-          glm: quotas.glm,
-          opencode: quotas.opencode,
+          glm: after.quotas.glm,
+          opencode: after.quotas.opencode,
         });
       } catch (_) {
         /* 缓存写失败不影响展示 */
       }
     } else {
-      const kind = result.kind || "api";
+      const kind = outcome.kind;
       state.nextAllowedAt = Date.now() + (kind === "rateLimited" || kind === "auth" ? BACKOFF_MS : MIN_FETCH_GAP_MS);
-      const errors = Object.assign({}, snap.errors);
-      errors[id] = { kind: kind, message: String(result.error || "查询失败") };
-      store.set({ errors: errors });
+      store.set(outcome.patch);
+      if (outcome.invalidateCache) {
+        try {
+          const after = store.get();
+          await ctx.storage.set(STORAGE_CACHE, {
+            version: 2,
+            glm: after.quotas.glm,
+            opencode: after.quotas.opencode,
+          });
+        } catch (_) {
+          /* 缓存清理失败不影响展示 */
+        }
+      }
     }
   }
 
@@ -659,13 +716,14 @@ export default function activate(ctx) {
 
   function onSession(payload) {
     if (!payload || typeof payload !== "object") return;
-    store.set({
-      session: {
-        engine: typeof payload.engine === "string" ? payload.engine : null,
-        provider: typeof payload.provider === "string" ? payload.provider : null,
-        model: typeof payload.model === "string" ? payload.model : null,
-      },
-    });
+    const session = sessionFromEvent(payload);
+    if (!session) {
+      // 宿主清空全部标签（未选择项目/会话）：自动模式隐藏胶囊
+      store.set({ session: null });
+      syncActive(false);
+      return;
+    }
+    store.set({ session: session });
     syncActive(true);
   }
 
@@ -777,6 +835,20 @@ export default function activate(ctx) {
           value: "未配置",
           tone: "muted",
           title: "点击配置" + meta.fullName + "的 API Key",
+          onClick: openSettings,
+        })
+      );
+    }
+
+    if (error && error.kind === "auth") {
+      return h(
+        "div",
+        { style: chipRowStyle },
+        h(Chip, {
+          label: meta.label,
+          value: "订阅已失效",
+          tone: "danger",
+          title: meta.fullName + " 订阅已失效：" + error.message + "\n点击打开插件设置",
           onClick: openSettings,
         })
       );
@@ -960,7 +1032,7 @@ export default function activate(ctx) {
               "已保存，但 " +
               failed
                 .map(function (id) {
-                  return PROVIDERS[id].label + " 查询失败：" + after.errors[id].message;
+                  return errorSummary(id, after.errors[id]);
                 })
                 .join("；"),
           });
@@ -1008,7 +1080,7 @@ export default function activate(ctx) {
             "刷新失败：" +
             failed
               .map(function (id) {
-                return PROVIDERS[id].label + " " + after.errors[id].message;
+                return errorSummary(id, after.errors[id]);
               })
               .join("；"),
         });
@@ -1057,6 +1129,14 @@ export default function activate(ctx) {
       if (!hasKey) {
         rows.push(
           h("div", { key: "nokey", style: { fontSize: 12, color: "var(--color-text-tertiary)" } }, meta.label + "：未配置 Key")
+        );
+      } else if (error && error.kind === "auth") {
+        rows.push(
+          h(
+            "div",
+            { key: "auth", style: { fontSize: 12, color: "var(--color-text-error-primary)" } },
+            meta.label + "：订阅已失效（" + error.message + "）"
+          )
         );
       } else if (quota) {
         const windows = quota.windows || {};
@@ -1129,7 +1209,7 @@ export default function activate(ctx) {
           h("option", { value: "glm" }, "固定：智谱 GLM Coding Plan"),
           h("option", { value: "opencode" }, "固定：OpenCode Go")
         ),
-        h("div", { style: hintStyle }, "自动模式按当前会话的 provider / 模型名切换；识别不出时显示已配置的源，两个都配置则不显示。")
+        h("div", { style: hintStyle }, "自动模式按当前会话的 provider / 模型名切换；未选择会话时不显示；识别不出时显示已配置的源，两个都配置则不显示。")
       ),
       h(
         "div",
@@ -1260,7 +1340,10 @@ export {
   parseOpenCodeHttpResult,
   clampPercent,
   detectProvider,
+  sessionFromEvent,
   resolveActiveProvider,
+  reduceFetchResult,
+  errorSummary,
   providerKey,
   normalizeConfig,
   formatCompact,
