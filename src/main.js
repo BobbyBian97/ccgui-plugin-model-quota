@@ -227,6 +227,7 @@ function parseOpenCodeHttpResult(res) {
 
 function normalizeConfig(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
+  const showReset = source.showReset !== false;
   // 兼容 v1：{ apiKey, region, showMode }
   if (source.apiKey !== undefined && source.glmKey === undefined) {
     return {
@@ -234,6 +235,7 @@ function normalizeConfig(raw) {
       glmKey: typeof source.apiKey === "string" ? source.apiKey.trim() : "",
       glmRegion: source.region === "intl" ? "intl" : "cn",
       opencodeKey: "",
+      showReset: showReset,
     };
   }
   return {
@@ -241,6 +243,7 @@ function normalizeConfig(raw) {
     glmKey: typeof source.glmKey === "string" ? source.glmKey.trim() : "",
     glmRegion: source.glmRegion === "intl" ? "intl" : "cn",
     opencodeKey: typeof source.opencodeKey === "string" ? source.opencodeKey.trim() : "",
+    showReset: showReset,
   };
 }
 
@@ -388,6 +391,39 @@ function formatReset(ts) {
   const hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   if (sameDay) return hm;
   return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + hm;
+}
+
+// 订阅续期时间（月度窗口下次重置）：无/非法/已过时间返回 null
+function formatResetInfo(ts, now) {
+  const n = toFiniteNumber(ts);
+  if (n === null || n <= 0) return null;
+  const d = new Date(n);
+  if (Number.isNaN(d.getTime())) return null;
+  const nowMs = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  if (n <= nowMs) return null;
+  const diff = n - nowMs;
+  const totalMinutes = Math.floor(diff / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  let remaining;
+  if (days > 0) remaining = "还剩 " + days + " 天" + (hours > 0 ? " " + hours + " 小时" : "");
+  else if (hours > 0) remaining = "还剩 " + hours + " 小时" + (minutes > 0 ? " " + minutes + " 分钟" : "");
+  else if (totalMinutes > 0) remaining = "还剩 " + totalMinutes + " 分钟";
+  else remaining = "不足 1 分钟";
+  const date = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  const hm = pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  return {
+    short: pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + hm,
+    full: date + " " + hm,
+    remaining: remaining,
+  };
+}
+
+function subscriptionResetInfo(quota, now) {
+  const win = quota && quota.windows && quota.windows.monthly;
+  if (!win) return null;
+  return formatResetInfo(win.nextResetTime, now);
 }
 
 function buildWindowTitle(win, meta) {
@@ -899,6 +935,20 @@ export default function activate(ctx) {
         })
       );
     });
+    const resetInfo = cfg.showReset !== false ? subscriptionResetInfo(quota, Date.now()) : null;
+    if (resetInfo) {
+      chips.push(
+        h(Chip, {
+          key: "renewal",
+          label: "订阅",
+          value: resetInfo.short,
+          tone: "muted",
+          title: "下次续订 / 重置：" + resetInfo.full + "（" + resetInfo.remaining + "）\n点击打开插件设置",
+          muted: stale || !!error,
+          onClick: openSettings,
+        })
+      );
+    }
     return h("div", { style: chipRowStyle }, chips);
   }
 
@@ -967,6 +1017,7 @@ export default function activate(ctx) {
     const [glmKey, setGlmKey] = useState("");
     const [glmRegion, setGlmRegion] = useState("cn");
     const [opencodeKey, setOpencodeKey] = useState("");
+    const [showReset, setShowReset] = useState(true);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState(null);
     const initialized = useRef(false);
@@ -987,6 +1038,7 @@ export default function activate(ctx) {
         setGlmKey(cfg.glmKey);
         setGlmRegion(cfg.glmRegion);
         setOpencodeKey(cfg.opencodeKey);
+        setShowReset(cfg.showReset !== false);
       },
       [snap.configLoaded]
     );
@@ -997,6 +1049,7 @@ export default function activate(ctx) {
         glmKey: glmKey,
         glmRegion: glmRegion,
         opencodeKey: opencodeKey,
+        showReset: showReset,
       });
       setBusy(true);
       setMessage({ tone: "muted", text: "保存并验证中…" });
@@ -1091,7 +1144,7 @@ export default function activate(ctx) {
     }
 
     async function handleClear() {
-      const next = normalizeConfig({ source: "auto", glmKey: "", glmRegion: glmRegion, opencodeKey: "" });
+      const next = normalizeConfig({ source: "auto", glmKey: "", glmRegion: glmRegion, opencodeKey: "", showReset: true });
       try {
         await ctx.storage.set(STORAGE_CONFIG, next);
         try {
@@ -1117,6 +1170,7 @@ export default function activate(ctx) {
       setSource("auto");
       setGlmKey("");
       setOpencodeKey("");
+      setShowReset(true);
       setMessage({ tone: "muted", text: "已清除全部 Key" });
     }
 
@@ -1190,7 +1244,7 @@ export default function activate(ctx) {
       h(
         "div",
         { style: { fontSize: 12, color: "var(--color-text-tertiary)", marginBottom: 16, lineHeight: 1.6 } },
-        "在输入框状态栏（分支切换器之后）显示当前会话所用渠道的 5 小时 / 周 / 月额度：胶囊显示已用百分比，悬浮查看剩余、用量与重置时间。支持智谱 GLM Coding Plan 和 OpenCode Go（账号级用量，Zen / Go 共用）。Key 只保存在本机插件存储，仅用于查询对应官方额度接口。"
+        "在输入框状态栏（分支切换器之后）显示当前会话所用渠道的 5 小时 / 周 / 月额度：胶囊显示已用百分比，悬浮查看剩余、用量与重置时间；右侧可附带显示订阅续期时间（月度窗口的下次重置，精确到分钟）。支持智谱 GLM Coding Plan 和 OpenCode Go（账号级用量，Zen / Go 共用）。Key 只保存在本机插件存储，仅用于查询对应官方额度接口。"
       ),
       h(
         "div",
@@ -1209,7 +1263,29 @@ export default function activate(ctx) {
           h("option", { value: "glm" }, "固定：智谱 GLM Coding Plan"),
           h("option", { value: "opencode" }, "固定：OpenCode Go")
         ),
-        h("div", { style: hintStyle }, "自动模式按当前会话的 provider / 模型名切换；未选择会话时不显示；识别不出时显示已配置的源，两个都配置则不显示。")
+        h("div", { style: hintStyle }, "自动模式按当前会话的 provider / 模型名切换；未选择会话时不显示；识别不出时显示已配置的源，两个都配置则不显示。"),
+        h(
+          "label",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              marginTop: 10,
+              fontSize: 12,
+              color: "var(--color-text-secondary)",
+              cursor: "pointer",
+            },
+          },
+          h("input", {
+            type: "checkbox",
+            checked: showReset,
+            onChange: function (event) {
+              setShowReset(event.target.checked);
+            },
+          }),
+          "在胶囊右侧显示订阅续期时间（精确到分钟）"
+        )
       ),
       h(
         "div",
@@ -1348,6 +1424,8 @@ export {
   normalizeConfig,
   formatCompact,
   formatReset,
+  formatResetInfo,
+  subscriptionResetInfo,
   formatClock,
   buildWindowTitle,
   toneFor,

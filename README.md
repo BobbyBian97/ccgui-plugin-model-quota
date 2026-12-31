@@ -9,6 +9,7 @@
 - 自动跟随当前会话：按会话的渠道 / 模型识别数据源，切换会话即切换胶囊；未选择项目 / 会话时不显示胶囊
 - 也可在插件设置里固定数据源（自动 / 仅 GLM / 仅 OpenCode）
 - 每个源最多三个窗口：5 小时、周、月
+- 胶囊行末尾可显示订阅续期时间（月度窗口的下次重置，精确到分钟，如 `订阅 01-15 09:30`），悬浮看完整日期与倒计时；可在插件设置里关闭
 - 每 2 分钟自动刷新；点击胶囊直接打开插件设置
 - 数据源失败时显示简短错误（限流、网络错误等），保留上次成功数据并降级展示；订阅或 Key 失效时会丢弃该源缓存，显示「订阅已失效」，不再展示过期数据
 
@@ -79,7 +80,7 @@ node build.mjs
    git push origin 0.2.1
    ```
 
-3. GitHub Action 自动构建并把 `main.js`、`manifest.json` 附加到该 tag 的 Release。
+3. GitHub Action 自动构建并把 `main.js`、`manifest.json` 与 `checksums.txt`（两者 SHA256）附加到该 tag 的 Release。
 4. 已上架版本：向索引仓 `zhukunpenglinyutong/ccgui-plugins` 提「版本登记 PR」（更新 `plugins/model-quota.json` 的版本与 SHA256）。
 
 ## 许可证

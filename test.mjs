@@ -8,6 +8,9 @@ import {
   errorSummary,
   parseGlmHttpResult,
   parseOpenCodeHttpResult,
+  normalizeConfig,
+  formatResetInfo,
+  subscriptionResetInfo,
 } from "./src/main.js";
 
 const autoBoth = { source: "auto", glmKey: "g", glmRegion: "cn", opencodeKey: "o" };
@@ -107,4 +110,49 @@ test("鉴权失败的 HTTP / GLM 业务码映射", () => {
 test("错误摘要文案", () => {
   assert.equal(errorSummary("glm", { kind: "auth", message: "HTTP 401" }), "GLM 订阅已失效：HTTP 401");
   assert.equal(errorSummary("opencode", { kind: "network", message: "timeout" }), "OpenCode 查询失败：timeout");
+});
+
+test("配置开关 showReset：默认开启，显式关闭才关，v1 配置同样默认开启", () => {
+  assert.equal(normalizeConfig(null).showReset, true);
+  assert.equal(normalizeConfig({ source: "auto", glmKey: "g", opencodeKey: "o" }).showReset, true);
+  assert.equal(normalizeConfig({ source: "auto", glmKey: "g", opencodeKey: "o", showReset: false }).showReset, false);
+  assert.equal(normalizeConfig({ apiKey: "g", region: "cn" }).showReset, true);
+  assert.equal(normalizeConfig({ apiKey: "g", showReset: false }).showReset, false);
+});
+
+test("订阅续期时间：格式化到分钟，非法/已过返回 null", () => {
+  const now = new Date(2026, 11, 28, 22, 50, 0).getTime();
+  assert.equal(formatResetInfo(null, now), null);
+  assert.equal(formatResetInfo(0, now), null);
+  assert.equal(formatResetInfo("not-a-date", now), null);
+  assert.equal(formatResetInfo(now - 1, now), null);
+  assert.equal(formatResetInfo(now, now), null);
+
+  const far = formatResetInfo(new Date(2027, 0, 15, 9, 30, 0).getTime(), now);
+  assert.equal(far.short, "01-15 09:30");
+  assert.equal(far.full, "2027-01-15 09:30");
+  assert.equal(far.remaining, "还剩 17 天 10 小时");
+
+  const hours = formatResetInfo(new Date(2026, 11, 29, 10, 20, 0).getTime(), now);
+  assert.equal(hours.short, "12-29 10:20");
+  assert.equal(hours.remaining, "还剩 11 小时 30 分钟");
+
+  const minutes = formatResetInfo(now + 25 * 60000 + 30000, now);
+  assert.equal(minutes.remaining, "还剩 25 分钟");
+
+  const soon = formatResetInfo(now + 30000, now);
+  assert.equal(soon.remaining, "不足 1 分钟");
+});
+
+test("订阅续期时间只取月度窗口", () => {
+  const now = new Date(2026, 11, 28, 22, 50, 0).getTime();
+  const monthlyTs = new Date(2027, 0, 1, 0, 0, 0).getTime();
+  const info = subscriptionResetInfo(
+    { windows: { weekly: { nextResetTime: now + 3600000 }, monthly: { nextResetTime: monthlyTs } } },
+    now
+  );
+  assert.equal(info.short, "01-01 00:00");
+  assert.equal(subscriptionResetInfo({ windows: { weekly: { nextResetTime: monthlyTs } } }, now), null);
+  assert.equal(subscriptionResetInfo({ windows: { monthly: { nextResetTime: now - 1000 } } }, now), null);
+  assert.equal(subscriptionResetInfo(null, now), null);
 });

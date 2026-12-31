@@ -29,3 +29,7 @@ _Avoid_: Key 无效（仅指其中一种成因）
 **缓存额度（cached quota）**:
 最近一次成功查询后保存在本机插件存储里的额度快照。非鉴权失败时仍可灰显降级展示；**订阅已失效**时必须丢弃。
 _Avoid_: 上次数据、历史额度
+
+**订阅续期时间（renewal time）**:
+当前**数据源**月度额度窗口的下次重置时间（GLM `TIME_LIMIT.nextResetTime`、OpenCode `monthly.resetsAt`），作为订阅周期续期点展示，精确到分钟。无月度窗口或时间已过时不展示；是否显示由全局配置开关 `showReset`（默认开启）控制。
+_Avoid_: 订阅到期时间、到期日
